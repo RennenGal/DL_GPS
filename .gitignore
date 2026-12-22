@@ -28,3 +28,12 @@ Course Materials/
 Thumbs.db
 .vscode/
 .idea/
+
+# Raw photo downloads (never commit photos)
+DL project*/
+*.jpg
+*.jpeg
+*.JPG
+*.heic
+*.HEIC
+*.png

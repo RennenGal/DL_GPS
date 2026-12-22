@@ -28,7 +28,9 @@ Each component is evaluated with an ablation (the model with vs without it).
 geoloc/
   geo.py            lat/lon <-> local east/north metres, haversine distance
   exif.py           read photos (JPEG/HEIC) and their EXIF metadata
+  quality.py        sharpness (blur) and brightness measures
 scripts/
+  quality_check.py  screen raw photos: missing GPS, blur, aspect, zoom
   build_dataset.py  raw photos -> dataset_root/{images, gt.csv, meta.csv}
 predict.py          predict_gps(image) — the graded evaluation API
 tests/              unit tests
@@ -59,6 +61,30 @@ These rules come from the project brief:
 - Our raw photos are not shared with other teams.
 
 The raw photos are in our shared Google Drive folder `GPS_DATA`.
+
+### Quality check
+Before building the dataset, screen the raw photos:
+
+```bash
+python scripts/quality_check.py --raw /path/to/GPS_DATA --report data/qc
+```
+
+The script **rejects** photos with no GPS in their EXIF, photos that are blurry, photos that aren't 4:3 (the brief makes them invalid), and files it can't read. It **warns** about photos that used digital zoom or have a reported GPS error above 15 m.
+
+Blur score: in each tile of the photo, the script compares fine edge detail with the detail left after halving the resolution. It does this separately for horizontal and vertical edges.
+- Blur removes fine detail first, so a low ratio means the photo is blurry.
+- A large gap between the two directions means camera shake.
+- Comparing a photo with itself makes the score independent of the scene, so a plain wall or sky isn't mistaken for blur.
+
+Scores below 1.0 count as blurry. We calibrated the cut-offs by eye on full-resolution crops of our own photos.
+
+It writes:
+- `data/qc/qc_report.csv`: every photo's scores, flags and verdict.
+- `data/qc/review.html`: thumbnails sorted from blurriest to sharpest. Open it to check that the blur threshold (default 1.0) sits between the blurry and the sharp photos, and rerun with `--blur-threshold N` if it doesn't.
+
+To run the check directly on the Drive folder, open [`notebooks/quality_check.ipynb`](https://colab.research.google.com/github/RennenGal/DL_GPS/blob/main/notebooks/quality_check.ipynb) in Colab and choose Runtime → Run all.
+
+Once the threshold looks right, add `--quarantine /path/to/GPS_DATA_rejected` to **move** the rejected photos out of the folder. Nothing is ever deleted, so a photo can be moved back if it was wrongly rejected.
 
 ### Building the dataset
 ```bash
