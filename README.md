@@ -84,7 +84,9 @@ It writes:
 
 To run the check directly on the Drive folder, open [`notebooks/quality_check.ipynb`](https://colab.research.google.com/github/RennenGal/DL_GPS/blob/main/notebooks/quality_check.ipynb) in Colab and choose Runtime → Run all.
 
-Once the threshold looks right, add `--quarantine /path/to/GPS_DATA_rejected` to **move** the rejected photos out of the folder. Nothing is ever deleted, so a photo can be moved back if it was wrongly rejected.
+Nothing is ever deleted. Photos are only moved, keeping their sub-folders, and never onto an existing file:
+- `--blur-review` moves blurry photos into `GPS_DATA/blur_review/` for a person to check. Move any photo you want to keep back out. Photos still in `blur_review/` are skipped by later checks and left out of the dataset.
+- `--quarantine /path/to/GPS_DATA_rejected` moves every other rejected photo (no GPS, not 4:3, unreadable) out of the folder.
 
 ### Building the dataset
 ```bash

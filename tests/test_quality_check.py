@@ -91,3 +91,37 @@ def test_run_flags_and_quarantines(tmp_path):
     assert (tmp_path / "qc" / "review.html").exists()
     with open(tmp_path / "qc" / "qc_report.csv", newline="") as f:
         assert len(list(csv.DictReader(f))) == 4
+
+
+def test_blur_review_moves_only_blurry_and_is_skipped_next_time(tmp_path):
+    raw = tmp_path / "raw"
+    (raw / "phoneA").mkdir(parents=True)
+    save(textured(seed=1), raw / "phoneA" / "good.jpg")
+    save(textured(seed=2).filter(ImageFilter.GaussianBlur(6)), raw / "phoneA" / "blurry.jpg")
+    save(textured(seed=3), raw / "phoneA" / "nogps.jpg", gps=False)
+    # a photo already under review with the same name must not be overwritten
+    review = raw / "blur_review" / "phoneA"
+    review.mkdir(parents=True)
+    save(textured(seed=5), review / "blurry.jpg")
+
+    rows = run([raw], tmp_path / "qc", blur_threshold=1.0, max_gps_error=15,
+               thumbnails=False, blur_review=True)
+    assert len(rows) == 3  # the photo already in blur_review/ is not re-checked
+
+    assert not (raw / "phoneA" / "blurry.jpg").exists()
+    assert (review / "blurry.jpg").exists() and (review / "blurry_2.jpg").exists()
+    assert (raw / "phoneA" / "good.jpg").exists()
+    assert (raw / "phoneA" / "nogps.jpg").exists()  # other rejects stay put
+
+    # second run: nothing left to move, review folder untouched
+    rows = run([raw], tmp_path / "qc", blur_threshold=1.0, max_gps_error=15,
+               thumbnails=False, blur_review=True)
+    assert len(rows) == 2 and not any(r.get("moved_to") for r in rows)
+
+
+def test_build_dataset_skips_blur_review(tmp_path):
+    from scripts.build_dataset import find_photos
+    (tmp_path / "blur_review").mkdir()
+    save(textured(seed=1), tmp_path / "keep.jpg")
+    save(textured(seed=2), tmp_path / "blur_review" / "held.jpg")
+    assert [p.name for p in find_photos([tmp_path])] == ["keep.jpg"]

@@ -14,13 +14,16 @@ Outputs, in --report:
                  check the blur threshold by eye before acting on it
   thumbs/        the thumbnails used by review.html
 
-Nothing is ever deleted. With --quarantine DIR, rejected photos are *moved*
-into DIR (keeping their sub-folders) so they can be restored.
+Nothing is ever deleted; photos are only ever *moved*, keeping their
+sub-folders, and an existing file is never overwritten:
+  --blur-review      blurry photos -> <raw folder>/blur_review/ for a human to
+                     check. That folder is skipped by later checks and by
+                     build_dataset.py; move a photo back out to keep it.
+  --quarantine DIR   every other rejected photo -> DIR
 
 Usage:
     python scripts/quality_check.py --raw /path/to/GPS_DATA --report data/qc
-    python scripts/quality_check.py --raw /path/to/GPS_DATA --report data/qc \
-        --blur-threshold 0.9 --quarantine /path/to/GPS_DATA_rejected
+    python scripts/quality_check.py --raw /path/to/GPS_DATA --report data/qc --blur-review
 """
 from __future__ import annotations
 
@@ -36,6 +39,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from geoloc.exif import is_four_by_three, read_photo  # noqa: E402
 from geoloc.quality import blur_metrics, brightness, sharpness, to_gray  # noqa: E402
 from scripts.build_dataset import find_photos  # noqa: E402
+
+BLUR_REVIEW_DIR = "blur_review"
 
 try:
     from tqdm import tqdm
@@ -127,24 +132,53 @@ threshold (or blurry ones above it), rerun with a different <code>--blur-thresho
 <main>{body}</main>{extra}</body></html>""", encoding="utf-8")
 
 
-def quarantine(rows: list[dict], raw_roots: list[Path], dest: Path) -> int:
+def _relative(src: Path, raw_roots: list[Path]) -> tuple[Path, Path]:
+    """(raw root containing src, path of src inside it)."""
+    for root in raw_roots:
+        if root.is_dir() and src.is_relative_to(root):
+            return root, src.relative_to(root)
+    return src.parent, Path(src.name)
+
+
+def _move(src: Path, target: Path) -> Path:
+    """Move without ever overwriting: name clashes get _2, _3, ..."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    final, n = target, 2
+    while final.exists():
+        final, n = target.with_name(f"{target.stem}_{n}{target.suffix}"), n + 1
+    shutil.move(str(src), str(final))
+    return final
+
+
+def move_blurry(rows: list[dict], raw_roots: list[Path]) -> int:
+    """Move photos flagged blurry into <raw root>/blur_review/ for review."""
     moved = 0
     for r in rows:
-        if r["verdict"] != "reject":
+        if "blurry" not in (r.get("flags") or "").split(";") or r.get("moved_to"):
             continue
         src = Path(r["source_path"])
-        rel = next((src.relative_to(root) for root in raw_roots
-                    if root.is_dir() and src.is_relative_to(root)), Path(src.name))
-        target = dest / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(src), str(target))
-        r["moved_to"] = str(target)
+        root, rel = _relative(src, raw_roots)
+        r["moved_to"] = str(_move(src, root / BLUR_REVIEW_DIR / rel))
+        moved += 1
+    return moved
+
+
+def quarantine(rows: list[dict], raw_roots: list[Path], dest: Path) -> int:
+    """Move rejected photos (not already moved) into dest."""
+    moved = 0
+    for r in rows:
+        if r["verdict"] != "reject" or r.get("moved_to"):
+            continue
+        src = Path(r["source_path"])
+        _, rel = _relative(src, raw_roots)
+        r["moved_to"] = str(_move(src, dest / rel))
         moved += 1
     return moved
 
 
 def run(raw: list[Path], report: Path, blur_threshold: float, max_gps_error: float,
-        quarantine_dir: Path | None = None, thumbnails: bool = True) -> list[dict]:
+        quarantine_dir: Path | None = None, thumbnails: bool = True,
+        blur_review: bool = False) -> list[dict]:
     report.mkdir(parents=True, exist_ok=True)
     thumbs_dir = report / "thumbs" if thumbnails else None
     if thumbs_dir:
@@ -153,6 +187,8 @@ def run(raw: list[Path], report: Path, blur_threshold: float, max_gps_error: flo
     rows = [check_photo(p, blur_threshold, max_gps_error, thumbs_dir, i)
             for i, p in enumerate(tqdm(find_photos(raw), desc="checking"))]
 
+    if blur_review:
+        move_blurry(rows, raw)
     if quarantine_dir is not None:
         quarantine(rows, raw, quarantine_dir)
 
@@ -170,12 +206,15 @@ def summarise(rows: list[dict]) -> str:
     from collections import Counter
     verdicts = Counter(r["verdict"] for r in rows)
     flags = Counter(f for r in rows for f in (r.get("flags") or "").split(";") if f)
-    moved = sum(1 for r in rows if r.get("moved_to"))
+    moved = [r["moved_to"] for r in rows if r.get("moved_to")]
+    to_review = sum(1 for m in moved if BLUR_REVIEW_DIR in Path(m).parts)
     lines = [f"{len(rows)} photos: {verdicts.get('ok', 0)} ok, "
              f"{verdicts.get('warn', 0)} warnings, {verdicts.get('reject', 0)} rejected"]
     lines += [f"  {flag}: {n}" for flag, n in flags.most_common()]
-    if moved:
-        lines.append(f"moved {moved} rejected photos to quarantine")
+    if to_review:
+        lines.append(f"moved {to_review} blurry photos to {BLUR_REVIEW_DIR}/")
+    if len(moved) > to_review:
+        lines.append(f"moved {len(moved) - to_review} rejected photos to quarantine")
     return "\n".join(lines)
 
 
@@ -190,13 +229,15 @@ def main(argv: list[str] | None = None) -> None:
                          "(check review.html and adjust)")
     ap.add_argument("--max-gps-error", type=float, default=15.0,
                     help="warn when the phone's own GPS error estimate exceeds this (m)")
+    ap.add_argument("--blur-review", action="store_true",
+                    help=f"move blurry photos into <raw folder>/{BLUR_REVIEW_DIR}/ (never deletes)")
     ap.add_argument("--quarantine", type=Path, default=None,
-                    help="move rejected photos into this folder (never deletes)")
+                    help="move other rejected photos into this folder (never deletes)")
     ap.add_argument("--no-thumbnails", action="store_true", help="skip review.html")
     args = ap.parse_args(argv)
 
     rows = run(args.raw, args.report, args.blur_threshold, args.max_gps_error,
-               args.quarantine, not args.no_thumbnails)
+               args.quarantine, not args.no_thumbnails, args.blur_review)
     print(summarise(rows))
     print(f"report: {args.report / 'qc_report.csv'}")
     if not args.no_thumbnails:

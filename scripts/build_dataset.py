@@ -37,13 +37,20 @@ META_COLUMNS = [
 ]
 
 
+# Sub-folders that hold photos set aside for review (see quality_check.py);
+# they are never read into the dataset or re-checked.
+EXCLUDED_DIRS = {"blur_review"}
+
+
 def find_photos(roots: list[Path]) -> list[Path]:
     files = []
     for root in roots:
         if root.is_file():
             files.append(root)
             continue
-        files += [p for p in root.rglob("*") if p.suffix.lower() in IMAGE_EXTENSIONS]
+        files += [p for p in root.rglob("*")
+                  if p.suffix.lower() in IMAGE_EXTENSIONS
+                  and not EXCLUDED_DIRS.intersection(p.relative_to(root).parts[:-1])]
     return sorted(set(files), key=lambda p: (p.name.lower(), str(p)))
 
 
